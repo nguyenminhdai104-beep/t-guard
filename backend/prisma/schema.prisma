@@ -1,0 +1,724 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum LinkStatus {
+  PENDING
+  LINKED
+  REJECTED
+}
+
+enum RelationshipType {
+  CHILD
+  NANNY
+  TEACHER
+  PSYCHOLOGIST
+}
+
+enum SeverityLevel {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AdCreativeType {
+  BANNER
+  VIDEO
+  NATIVE
+  AUDIO
+}
+
+enum CampaignStatus {
+  RUNNING
+  PAUSED
+  COMPLETED
+  PENDING
+}
+
+enum UserRole {
+  ADMIN
+  PARENT
+  CHILD
+  TEACHER
+  NANNY
+  PSYCHOLOGIST
+  AD_PARTNER
+}
+
+enum MissionStatus {
+  ACTIVE
+  PENDING_APPROVAL
+  COMPLETED
+  REJECTED
+}
+
+enum RewardStatus {
+  REQUESTED
+  APPROVED
+  DENIED
+  CLAIMED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ─── 1. CORE AUTHENTICATION & DYNAMIC RBAC ─────────────────────────────────
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  phone        String?
+  name         String
+  avatar       String?
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(CHILD)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  // Sessions and Security
+  refreshTokens RefreshToken[]
+
+  // Profiles (1:1 Relationships)
+  childProfile        ChildProfile?
+  parentProfile       ParentProfile?
+  teacherProfile      TeacherProfile?
+  caregiverProfile    CaregiverProfile?
+  psychologistProfile PsychologistProfile?
+  psychiatricPatient  PsychiatricPatient?  @relation("ChildPatient")
+
+  // Linking
+  sentLinks     AccountLink[] @relation("LinkSender")
+  receivedLinks AccountLink[] @relation("LinkReceiver")
+
+  // Module Activities
+  devices             Device[]
+  screentimeLogs      ScreenTimeLog[]
+  appAccessRules      AppAccessRule[]
+  locations           GpsLocation[]
+  safeZones           SafeZone[]
+  sosAlerts           SosAlert[]
+  vocabAttempts       VocabProgress[]
+  gamification        GamificationState?
+  missions            ChildMission[]
+  rewards             RewardRequest[]
+  stickers            ChildSticker[]
+  themes              ChildTheme[]
+  achievements        ChildAchievement[]
+  careDiaryLogs       CareDiaryEvent[]       @relation("ChildCareEvents")
+  careDiaryAuthorLogs CareDiaryEvent[]       @relation("NannyCareEvents")
+  nannySchedules      NannySchedule[]
+  custodyLogs         CheckInOutLog[]
+  studentRecords      StudentRecord[]
+  teacherHomeworks    HomeworkTask[]
+  gradedHomeworks     HomeworkSubmission[]   @relation("GraderRelation")
+  psychPatients       PsychiatricPatient[]   @relation("PsychologistPatients")
+  appointments        Appointment[]          @relation("PsychologistAppointments")
+  parentAppointments  Appointment[]          @relation("ParentAppointments")
+  psychReports        PsychReport[]          @relation("ReportAuthor")
+  adCampaigns         AdCampaign[]
+  adTransactions      AdvertiserTransaction[]
+  chatMessages        ChatMessage[]
+  notifications       Notification[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("refresh_tokens")
+}
+
+// ─── 2. ACTOR PROFILES (1:1 DEPENDENCIES) ───────────────────────────────────
+
+model ChildProfile {
+  userId           String  @id @map("user_id")
+  user             User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grade            String?
+  schoolName       String? @map("school_name")
+  antiUninstallPin String? @map("anti_uninstall_pin")
+
+  @@map("child_profiles")
+}
+
+model ParentProfile {
+  userId           String  @id @map("user_id")
+  user             User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emergencyContact String? @map("emergency_contact")
+  maxChildrenLimit Int     @default(5) @map("max_children_limit")
+
+  @@map("parent_profiles")
+}
+
+model TeacherProfile {
+  userId          String @id @map("user_id")
+  user            User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  classroomGrade  String @map("classroom_grade") // e.g. "Class 3A"
+  employeeId      String @unique @map("employee_id")
+  institutionName String @map("institution_name")
+
+  @@map("teacher_profiles")
+}
+
+model CaregiverProfile {
+  userId         String  @id @map("user_id")
+  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  licenseNumber  String  @unique @map("license_number")
+  hasPassedCheck Boolean @default(false) @map("has_passed_check")
+
+  @@map("caregiver_profiles")
+}
+
+model PsychologistProfile {
+  userId        String  @id @map("user_id")
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicalId     String  @unique @map("medical_id")
+  specialization String
+  isVerified    Boolean @default(false) @map("is_verified")
+
+  @@map("psychologist_profiles")
+}
+
+// ─── 3. ACCOUNT LINKING RELATIONSHIPS ───────────────────────────────────────
+
+model AccountLink {
+  id               String           @id @default(uuid())
+  senderId         String           @map("sender_id")
+  receiverId       String           @map("receiver_id")
+  relationshipType RelationshipType @map("relationship_type")
+  status           LinkStatus       @default(PENDING)
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  sender   User @relation("LinkSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("LinkReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, receiverId, relationshipType])
+  @@map("account_links")
+}
+
+// ─── 4. MDM, DEVICE & SCREEN TIME TRACKING ──────────────────────────────────
+
+model Device {
+  id           String   @id @default(uuid())
+  childId      String   @map("child_id")
+  child        User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  name         String
+  osType       String   @map("os_type")
+  mdmToken     String   @unique @map("mdm_token")
+  isLocked     Boolean  @default(false) @map("is_locked")
+  batteryLevel Int      @default(100) @map("battery_level")
+  lastPing     DateTime @default(now()) @map("last_ping")
+
+  @@map("devices")
+}
+
+model ScreenTimeLog {
+  id              String   @id @default(uuid())
+  childId         String   @map("child_id")
+  child           User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  appName         String   @map("app_name")
+  category        String
+  durationMinutes Int      @map("duration_minutes")
+  date            DateTime @db.Date
+
+  @@index([childId, date])
+  @@index([childId, category])
+  @@map("screentime_logs")
+}
+
+model AppAccessRule {
+  id             String   @id @default(uuid())
+  childId         String   @map("child_id")
+  child           User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  appPackageName String   @map("app_package_name")
+  isBlocked      Boolean  @default(false) @map("is_blocked")
+  timeLimitMins  Int?     @map("time_limit_mins")
+
+  @@unique([childId, appPackageName])
+  @@map("app_access_rules")
+}
+
+// ─── 5. GPS, SAFE ZONES & SOS BEACONS ───────────────────────────────────────
+
+model GpsLocation {
+  id        String   @id @default(uuid())
+  childId   String   @map("child_id")
+  child     User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  latitude  Float
+  longitude Float
+  battery   Int
+  address   String?
+  timestamp DateTime @default(now()) @map("timestamp")
+
+  @@index([childId, timestamp])
+  @@map("gps_locations")
+}
+
+model SafeZone {
+  id           String   @id @default(uuid())
+  childId      String   @map("child_id")
+  child        User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  name         String
+  latitude     Float
+  longitude    Float
+  radiusMeters Float    @map("radius_meters")
+  alertOnEnter Boolean  @default(true) @map("alert_on_enter")
+  alertOnExit  Boolean  @default(true) @map("alert_on_exit")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([childId])
+  @@map("safe_zones")
+}
+
+model SosAlert {
+  id         String    @id @default(uuid())
+  childId    String    @map("child_id")
+  child      User      @relation(fields: [childId], references: [id], onDelete: Cascade)
+  latitude   Float
+  longitude  Float
+  isResolved Boolean   @default(false) @map("is_resolved")
+  resolvedAt DateTime? @map("resolved_at")
+  resolvedBy String?   @map("resolved_by")
+  timestamp  DateTime  @default(now()) @map("timestamp")
+
+  @@index([childId, isResolved])
+  @@map("sos_alerts")
+}
+
+// ─── 6. GAMIFICATION, VOCABULARY & PROGRESS ─────────────────────────────────
+
+model VocabTopic {
+  id       String      @id @default(uuid())
+  nameVi   String      @map("name_vi")
+  nameEn   String      @map("name_en")
+  imageUrl String?     @map("image_url")
+  words    VocabWord[]
+
+  @@map("vocab_topics")
+}
+
+model VocabWord {
+  id          String     @id @default(uuid())
+  topicId     String     @map("topic_id")
+  topic       VocabTopic @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  word        String
+  phonetic    String
+  translation String
+  sampleVi    String     @map("sample_vi")
+  sampleEn    String     @map("sample_en")
+  imageUrl    String?     @map("image_url")
+
+  @@map("vocab_words")
+}
+
+model VocabProgress {
+  id          String   @id @default(uuid())
+  childId     String   @map("child_id")
+  child       User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  topicId     String   @map("topic_id")
+  isCompleted Boolean  @default(false) @map("is_completed")
+  score       Int      @default(0)
+  lastAttempt DateTime @default(now()) @map("last_attempt")
+
+  @@unique([childId, topicId])
+  @@map("vocab_progress")
+}
+
+model GamificationState {
+  id           String   @id @default(uuid())
+  childId      String   @unique @map("child_id")
+  child        User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  xp           Int      @default(0)
+  level        Int      @default(1)
+  coins        Int      @default(0)
+  streakDays   Int      @default(0) @map("streak_days")
+  petMood      String   @default("happy") @map("pet_mood")
+  petHunger    Int      @default(50) @map("pet_hunger")
+  petHappiness Int      @default(50) @map("pet_happiness")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("gamification_states")
+}
+
+model Mission {
+  id          String         @id @default(uuid())
+  title       String
+  description String
+  xpReward    Int            @map("xp_reward")
+  coinReward  Int            @map("coin_reward")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  children    ChildMission[]
+
+  @@map("missions")
+}
+
+model ChildMission {
+  id        String        @id @default(uuid())
+  childId   String        @map("child_id")
+  child     User          @relation(fields: [childId], references: [id], onDelete: Cascade)
+  missionId String        @map("mission_id")
+  mission   Mission       @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  status    MissionStatus @default(ACTIVE)
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  @@unique([childId, missionId])
+  @@map("child_missions")
+}
+
+model Reward {
+  id        String          @id @default(uuid())
+  title     String
+  costCoins Int             @map("cost_coins")
+  requests  RewardRequest[]
+
+  @@map("rewards")
+}
+
+model RewardRequest {
+  id        String       @id @default(uuid())
+  childId   String       @map("child_id")
+  child     User         @relation(fields: [childId], references: [id], onDelete: Cascade)
+  rewardId  String       @map("reward_id")
+  reward    Reward       @relation(fields: [rewardId], references: [id], onDelete: Cascade)
+  status    RewardStatus @default(REQUESTED)
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  @@map("reward_requests")
+}
+
+model Sticker {
+  id       String         @id @default(uuid())
+  name     String
+  imageUrl String         @map("image_url")
+  price    Int
+  owners   ChildSticker[]
+
+  @@map("stickers")
+}
+
+model ChildSticker {
+  childId    String   @map("child_id")
+  stickerId  String   @map("sticker_id")
+  unlockedAt DateTime @default(now()) @map("unlocked_at")
+
+  child   User    @relation(fields: [childId], references: [id], onDelete: Cascade)
+  sticker Sticker @relation(fields: [stickerId], references: [id], onDelete: Cascade)
+
+  @@id([childId, stickerId])
+  @@map("child_stickers")
+}
+
+model Achievement {
+  id          String             @id @default(uuid())
+  name        String
+  description String
+  badgeUrl    String             @map("badge_url")
+  children    ChildAchievement[]
+
+  @@map("achievements")
+}
+
+model ChildAchievement {
+  childId       String   @map("child_id")
+  achievementId String   @map("achievement_id")
+  unlockedAt    DateTime @default(now()) @map("unlocked_at")
+
+  child       User        @relation(fields: [childId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@id([childId, achievementId])
+  @@map("child_achievements")
+}
+
+// ─── 7. NANNY CARE & DIARY MODULE ───────────────────────────────────────────
+
+model CareDiaryEvent {
+  id        String   @id @default(uuid())
+  childId   String   @map("child_id")
+  child     User     @relation("ChildCareEvents", fields: [childId], references: [id], onDelete: Cascade)
+  nannyId   String   @map("nanny_id")
+  nanny     User     @relation("NannyCareEvents", fields: [nannyId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  details   String?
+  mediaUrl  String?  @map("media_url")
+  timestamp DateTime @default(now()) @map("timestamp")
+
+  @@index([childId, timestamp(sort: Desc)])
+  @@map("care_diary_events")
+}
+
+model NannySchedule {
+  id            String    @id @default(uuid())
+  nannyId       String    @map("nanny_id")
+  nanny         User      @relation(fields: [nannyId], references: [id], onDelete: Cascade)
+  childId       String    @map("child_id")
+  title         String
+  scheduledTime DateTime  @map("scheduled_time")
+  isCompleted   Boolean   @default(false) @map("is_completed")
+  completedAt   DateTime? @map("completed_at")
+
+  @@map("nanny_schedules")
+}
+
+model CheckInOutLog {
+  id                String   @id @default(uuid())
+  nannyId           String   @map("nanny_id")
+  childId           String   @map("child_id")
+  type              String
+  latitude          Float
+  longitude         Float
+  receiverName      String?  @map("receiver_name")
+  receiverSignature String?  @map("receiver_signature")
+  timestamp         DateTime @default(now()) @map("timestamp")
+
+  child             User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+
+  @@map("check_in_out_logs")
+}
+
+// ─── 8. SCHOOL & TEACHERS MODULE ────────────────────────────────────────────
+
+model StudentRecord {
+  id          String               @id @default(uuid())
+  childId     String               @unique @map("child_id")
+  child       User                 @relation(fields: [childId], references: [id], onDelete: Cascade)
+  classGrade  String               @map("class_grade")
+  studyScore  Int                  @default(100) @map("study_score")
+  submissions HomeworkSubmission[]
+
+  @@map("student_records")
+}
+
+model HomeworkTask {
+  id          String               @id @default(uuid())
+  teacherId   String               @map("teacher_id")
+  teacher     User                 @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  classGrade  String               @map("class_grade")
+  title       String
+  description String
+  deadline    DateTime
+  createdAt   DateTime             @default(now()) @map("created_at")
+  submissions HomeworkSubmission[]
+
+  @@map("homework_tasks")
+}
+
+model HomeworkSubmission {
+  id          String        @id @default(uuid())
+  taskId      String        @map("task_id")
+  task        HomeworkTask  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  studentId   String        @map("student_id")
+  student     StudentRecord @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  status      String
+  grade       Float?
+  feedback    String?
+  gradedById  String?       @map("graded_by_id")
+  grader      User?         @relation("GraderRelation", fields: [gradedById], references: [id])
+  submittedAt DateTime      @default(now()) @map("submitted_at")
+
+  @@map("homework_submissions")
+}
+
+// ─── 9. PSYCHOLOGIST CLINICAL MODULE ────────────────────────────────────────
+
+model PsychiatricPatient {
+  id             String               @id @default(uuid())
+  childId        String               @unique @map("child_id")
+  child          User                 @relation("ChildPatient", fields: [childId], references: [id], onDelete: Cascade)
+  psychologistId String               @map("psychologist_id")
+  psychologist   User                 @relation("PsychologistPatients", fields: [psychologistId], references: [id], onDelete: Cascade)
+  status         String               @default("ACTIVE")
+  severity       String               @default("LOW")
+  clinicalNotes  String?              @map("clinical_notes")
+  assessments    ClinicalAssessment[]
+  reports        PsychReport[]
+
+  @@map("psychiatric_patients")
+}
+
+model ClinicalAssessment {
+  id             String             @id @default(uuid())
+  patientId      String             @map("patient_id")
+  patient        PsychiatricPatient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  emotionalScore Int                @map("emotional_score")
+  conductScore   Int                @map("conduct_score")
+  hyperScore     Int                @map("hyper_score")
+  peerScore      Int                @map("peer_score")
+  prosocialScore Int                @map("prosocial_score")
+  riskLevel      String             @map("risk_level")
+  clinicalNotes  String?            @map("clinical_notes")
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  @@map("clinical_assessments")
+}
+
+model Appointment {
+  id             String   @id @default(uuid())
+  psychologistId String   @map("psychologist_id")
+  psychologist   User     @relation("PsychologistAppointments", fields: [psychologistId], references: [id], onDelete: Cascade)
+  parentId       String   @map("parent_id")
+  parent         User     @relation("ParentAppointments", fields: [parentId], references: [id], onDelete: Cascade)
+  scheduledAt    DateTime @map("scheduled_at")
+  status         String   @default("SCHEDULED")
+  notes          String?
+
+  @@map("appointments")
+}
+
+model PsychReport {
+  id              String             @id @default(uuid())
+  patientId       String             @map("patient_id")
+  patient         PsychiatricPatient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  authorId        String             @map("author_id")
+  author          User               @relation("ReportAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  summary         String
+  recommendations String
+  createdAt       DateTime           @default(now()) @map("created_at")
+
+  @@map("psych_reports")
+}
+
+// ─── 10. ADVERTISING & TRANSACTIONS ─────────────────────────────────────────
+
+model AdCampaign {
+  id             String         @id @default(uuid())
+  advertiserId   String         @map("advertiser_id")
+  advertiser     User           @relation(fields: [advertiserId], references: [id], onDelete: Cascade)
+  name           String
+  budget         Float
+  dailyBudget    Float          @map("daily_budget")
+  spent          Float          @default(0)
+  status         CampaignStatus @default(PENDING)
+  targetAgeStart Int            @map("target_age_start")
+  targetAgeEnd   Int            @map("target_age_end")
+  targetGender   String         @default("ALL") @map("target_gender")
+  keywords       String[]
+  creatives      AdCreative[]
+  violations     AdViolation[]
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  @@map("ad_campaigns")
+}
+
+model AdCreative {
+  id              String         @id @default(uuid())
+  campaignId      String         @map("campaign_id")
+  campaign        AdCampaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  title           String
+  type            AdCreativeType
+  mediaUrl        String         @map("media_url")
+  status          ApprovalStatus @default(PENDING)
+  rejectionReason String?        @map("rejection_reason")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  @@map("ad_creatives")
+}
+
+model AdViolation {
+  id          String     @id @default(uuid())
+  campaignId  String     @map("campaign_id")
+  campaign    AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creativeId  String?    @map("creative_id")
+  title       String
+  description String
+  severity    String
+  isResolved  Boolean    @default(false) @map("is_resolved")
+  actionTaken String?    @map("action_taken")
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  @@map("ad_violations")
+}
+
+model AdvertiserTransaction {
+  id            String   @id @default(uuid())
+  advertiserId  String   @map("advertiser_id")
+  advertiser    User     @relation(fields: [advertiserId], references: [id], onDelete: Cascade)
+  type          String
+  amount        Float
+  method        String
+  status        String
+  referenceCode String   @unique @map("reference_code")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("advertiser_transactions")
+}
+
+// ─── 11. CHATS & NOTIFICATIONS ──────────────────────────────────────────────
+
+model ChatThread {
+  id        String        @id @default(uuid())
+  type      String
+  createdAt DateTime      @default(now()) @map("created_at")
+  messages  ChatMessage[]
+
+  @@map("chat_threads")
+}
+
+model ChatMessage {
+  id         String     @id @default(uuid())
+  threadId   String     @map("thread_id")
+  thread     ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  senderId   String     @map("sender_id")
+  sender     User       @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderRole String     @map("sender_role")
+  senderName String     @map("sender_name")
+  text       String
+  timestamp  DateTime   @default(now()) @map("timestamp")
+
+  @@index([threadId, timestamp])
+  @@map("chat_messages")
+}
+
+model Notification {
+  id          String        @id @default(uuid())
+  userId      String?       @map("user_id")
+  user        User?         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        String
+  title       String
+  description String
+  severity    SeverityLevel @default(INFO)
+  isRead      Boolean       @default(false) @map("is_read")
+  timestamp   DateTime      @default(now()) @map("timestamp")
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
+
+model AppTheme {
+  id     String       @id @default(uuid())
+  name   String
+  price  Int
+  owners ChildTheme[]
+
+  @@map("app_themes")
+}
+
+model ChildTheme {
+  childId    String   @map("child_id")
+  themeId    String   @map("theme_id")
+  unlockedAt DateTime @default(now()) @map("unlocked_at")
+
+  child User     @relation(fields: [childId], references: [id], onDelete: Cascade)
+  theme AppTheme @relation(fields: [themeId], references: [id], onDelete: Cascade)
+
+  @@id([childId, themeId])
+  @@map("child_themes")
+}
